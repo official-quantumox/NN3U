@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+dataloader/cpp/build/
+dataloader/libnn3u_dataloader.so
+dataloader/libnn3u_dataloader.dylib
+dataloader/nn3u_dataloader.dll
+runs/
+data/
+*.pt
+*.nn3u
+*.bin
+*.utttn
