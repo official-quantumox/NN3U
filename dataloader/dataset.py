@@ -156,6 +156,28 @@ def _iter_python_samples(file_paths: List[str], cyclic: bool) -> Iterator[Tuple[
             break
 
 
+def _gather_csr_rows(
+    flat_indices: np.ndarray,
+    row_ptr: np.ndarray,
+    sel: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    starts = row_ptr[sel]
+    ends = row_ptr[sel + 1]
+    lens = (ends - starts).astype(np.int32, copy=False)
+    offsets = np.empty(len(sel), dtype=np.int32)
+    if len(sel) > 0:
+        offsets[0] = 0
+        if len(sel) > 1:
+            np.cumsum(lens[:-1], out=offsets[1:])
+    total = int(lens.sum())
+    if total == 0:
+        return np.empty(0, dtype=np.int32), offsets
+    row_starts_rep = np.repeat(starts, lens)
+    within_row = np.arange(total, dtype=np.int64) - np.repeat(offsets.astype(np.int64), lens)
+    gather_idx = row_starts_rep + within_row
+    return flat_indices[gather_idx].astype(np.int32, copy=False), offsets
+
+
 class PreloadedCSRDataset:
     def __init__(
         self,
@@ -275,33 +297,8 @@ class PreloadedCSRDataset:
                 sel = perm[start : start + batch_size]
                 if len(sel) == 0:
                     continue
-                s_starts = self.stm_ptr[sel]
-                s_ends = self.stm_ptr[sel + 1]
-                s_lens = (s_ends - s_starts).astype(np.int32)
-                s_off = np.zeros(len(sel), dtype=np.int32)
-                if len(sel) > 1:
-                    np.cumsum(s_lens[:-1], out=s_off[1:])
-                s_total = int(s_lens.sum())
-                s_out = np.empty(s_total, dtype=np.int32)
-                pos = 0
-                for a, b in zip(s_starts, s_ends):
-                    ln = int(b - a)
-                    s_out[pos : pos + ln] = self.stm_indices[a:b]
-                    pos += ln
-
-                n_starts = self.nstm_ptr[sel]
-                n_ends = self.nstm_ptr[sel + 1]
-                n_lens = (n_ends - n_starts).astype(np.int32)
-                n_off = np.zeros(len(sel), dtype=np.int32)
-                if len(sel) > 1:
-                    np.cumsum(n_lens[:-1], out=n_off[1:])
-                n_total = int(n_lens.sum())
-                n_out = np.empty(n_total, dtype=np.int32)
-                pos = 0
-                for a, b in zip(n_starts, n_ends):
-                    ln = int(b - a)
-                    n_out[pos : pos + ln] = self.nstm_indices[a:b]
-                    pos += ln
+                s_out, s_off = _gather_csr_rows(self.stm_indices, self.stm_ptr, sel)
+                n_out, n_off = _gather_csr_rows(self.nstm_indices, self.nstm_ptr, sel)
 
                 yield {
                     "stm_indices": s_out,
@@ -452,10 +449,10 @@ class NN3UDataLoader:
 
         for batch in self.iter_numpy():
             out = {
-                "stm_indices": torch.from_numpy(batch["stm_indices"]).to(dtype=torch.long),
-                "stm_offsets": torch.from_numpy(batch["stm_offsets"]).to(dtype=torch.long),
-                "nstm_indices": torch.from_numpy(batch["nstm_indices"]).to(dtype=torch.long),
-                "nstm_offsets": torch.from_numpy(batch["nstm_offsets"]).to(dtype=torch.long),
+                "stm_indices": torch.from_numpy(batch["stm_indices"]),
+                "stm_offsets": torch.from_numpy(batch["stm_offsets"]),
+                "nstm_indices": torch.from_numpy(batch["nstm_indices"]),
+                "nstm_offsets": torch.from_numpy(batch["nstm_offsets"]),
                 "grid_ids": torch.from_numpy(batch["grid_ids"]).to(dtype=torch.long),
                 "score_cb": torch.from_numpy(batch["score_cb"]).to(dtype=torch.float32),
                 "wdl": torch.from_numpy(batch["wdl"]).to(dtype=torch.float32),
