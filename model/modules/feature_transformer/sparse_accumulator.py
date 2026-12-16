@@ -5,13 +5,16 @@ from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 from model.config import NN3UConfig
+from model.modules.feature_transformer.sparse_kernel import (
+    fused_dual_sparse_linear,
+    fused_sparse_linear,
+)
 
 
 class DualPerspectiveFeatureTransformer(nn.Module):
-    def __init__(self, cfg: NN3UConfig) -> None:
+    def __init__(self, cfg: NN3UConfig, use_triton: bool = True) -> None:
         super().__init__()
         self.cfg = cfg
         self.input_dim = cfg.features.total_dim
@@ -19,6 +22,7 @@ class DualPerspectiveFeatureTransformer(nn.Module):
         self.ft_dim = cfg.arch.ft_dim
         self.use_pairwise = cfg.arch.use_pairwise_ft
         self.weight_clip = cfg.quant.ft_weight_clip
+        self.use_triton = use_triton
 
         self.weight = nn.Parameter(torch.empty(self.input_dim, self.ft_dim))
         self.bias = nn.Parameter(torch.zeros(self.ft_dim))
@@ -39,15 +43,14 @@ class DualPerspectiveFeatureTransformer(nn.Module):
         offsets: torch.Tensor,
         per_sample_weights: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        acc = F.embedding_bag(
+        return fused_sparse_linear(
             indices,
+            offsets,
             self.weight,
-            offsets=offsets,
-            mode="sum",
+            self.bias,
             per_sample_weights=per_sample_weights,
-            sparse=False,
+            use_triton=self.use_triton,
         )
-        return acc + self.bias
 
     def forward(
         self,
@@ -58,9 +61,17 @@ class DualPerspectiveFeatureTransformer(nn.Module):
         stm_weights: Optional[torch.Tensor] = None,
         nstm_weights: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        acc_stm = self.forward_single(stm_indices, stm_offsets, stm_weights)
-        acc_nstm = self.forward_single(nstm_indices, nstm_offsets, nstm_weights)
-        return acc_stm, acc_nstm
+        return fused_dual_sparse_linear(
+            stm_indices,
+            stm_offsets,
+            nstm_indices,
+            nstm_offsets,
+            self.weight,
+            self.bias,
+            stm_weights=stm_weights,
+            nstm_weights=nstm_weights,
+            use_triton=self.use_triton,
+        )
 
     @torch.no_grad()
     def refresh_accumulator(self, active_indices: torch.Tensor) -> torch.Tensor:
