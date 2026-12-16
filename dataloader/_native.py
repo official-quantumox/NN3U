@@ -8,7 +8,7 @@ from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 
-from config import DataloaderConfig
+from dataloader.config import DataloaderConfig
 
 
 class _CConfig(ctypes.Structure):
